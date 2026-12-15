@@ -98,3 +98,8 @@ X11=" " GS_LOG=/tmp/gs.log FOTOS=/tmp banco/correr.sh fija.py   # ventana fija y
 banco/correr.sh seguridad.py                                    # usa Claude
 PORTAL=1 banco/correr.sh comparar.py vivo formulario            # usa Claude
 ```
+
+## Licencia
+
+El código de este repositorio es [MIT](LICENSE). Las dependencias tienen la suya; PyQt6, por ejemplo, es GPL v3:
+tenlo en cuenta si distribuyes un paquete que la incluya.
