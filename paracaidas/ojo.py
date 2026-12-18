@@ -38,6 +38,7 @@ class Ojo:
         self.actual: Fotograma | None = None
         self.recientes = deque(maxlen=240)  # (n, t, caja) de los últimos cambios
         self._gris = None
+        self._rejillas = deque(maxlen=120)  # (t, celdas) de los últimos 2 s
         self.ignorar = []  # cajas en píxeles: nuestra propia interfaz animada
         self._vigias = []  # funciones que corren con CADA fotograma
         self.ms_proceso = deque(maxlen=600)
@@ -119,7 +120,10 @@ class Ojo:
         with self._cv:
             n = self.actual.n + 1 if self.actual else 1
             fot = Fotograma(n, t, bgr, celdas)
+            if self.actual and self.actual.celdas.shape != celdas.shape:
+                self._rejillas.clear()
             self.actual = fot
+            self._rejillas.append((t, celdas))
             caja = self.caja(celdas)
             if caja:
                 self.recientes.append((n, t, caja, int(celdas.sum())))
@@ -138,6 +142,55 @@ class Ojo:
                 (int(xs.max()) + 1) * CELDA, (int(ys.max()) + 1) * CELDA)
 
     # -- consultas
+    def en_movimiento(self, seg=1.5):
+        """Rejilla de lo que lleva rato moviéndose, como un video. Lo que se abre o se carga también
+        se mueve, pero dura poco: solo cuenta lo que cambió en casi todos los tramos de 0,3 s."""
+        ahora, tramos = time.monotonic(), {}
+        with self._cv:
+            for t, celdas in self._rejillas:
+                if ahora - t < seg:
+                    i = int((ahora - t) / 0.3)
+                    tramos[i] = tramos[i] | celdas if i in tramos else celdas
+            forma = self.actual.celdas.shape
+        veces = sum((cv2.dilate(c.astype(np.uint8), np.ones((9, 9), np.uint8)) for c in tramos.values()), np.zeros(forma, np.uint8))
+        return veces >= round(seg / 0.3) - 1
+
+    def cambio_bajo(self, antes, x, y):
+        """¿En ese punto apareció algo que no estaba en la imagen `antes`? Busca la pieza entera que
+        cambió (borde, texto y relleno), porque un aviso blanco sobre fondo blanco es igual en casi
+        todos sus puntos. No cuentan un resalte suave ni lo que pasa dentro de un video."""
+        ahora = self.actual.bgr
+        if antes.shape != ahora.shape:
+            return True
+        if not (0 <= y < antes.shape[0] and 0 <= x < antes.shape[1]):
+            return False
+        dif = cv2.absdiff(antes[::2, ::2], ahora[::2, ::2]).max(axis=2)
+        f, c = self.actual.celdas.shape
+        m = CELDA // 2
+        dif = cv2.copyMakeBorder(dif, 0, f * m - dif.shape[0], 0, c * m - dif.shape[1], cv2.BORDER_CONSTANT, value=0)
+        por_celda = dif.reshape(f, m, c, m).max(axis=(1, 3))
+        por_celda[self.en_movimiento()] = 0
+        for x1, y1, x2, y2 in self.ignorar:
+            por_celda[max(0, y1 // CELDA):-(-y2 // CELDA), max(0, x1 // CELDA):-(-x2 // CELDA)] = 0
+        algo = cv2.morphologyEx((por_celda > UMBRAL).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        n, marcas, est, _ = cv2.connectedComponentsWithStats(algo, connectivity=8)
+        cx, cy = int(x) // CELDA, int(y) // CELDA
+        for i in range(1, n):
+            x1, y1, an, al = est[i, :4]
+            if x1 <= cx < x1 + an and y1 <= cy < y1 + al and ((marcas == i) & (por_celda > 40)).sum() >= 2:
+                return not self._misma_forma(antes, ahora, int(x), int(y))
+        return False
+
+    @staticmethod
+    def _misma_forma(antes, ahora, x, y):
+        """¿Es lo mismo, solo que terminó de aparecer? Un aviso que se aclara o se acomoda al abrirse
+        cambia de color y unos píxeles de sitio, pero conserva el dibujo. Una zona lisa no prueba nada."""
+        g = [cv2.cvtColor(q[max(0, y - 28):y + 28, max(0, x - 90):x + 90], cv2.COLOR_BGR2GRAY) for q in (antes, ahora)]
+        m = g[0][12:-12, 12:-12]
+        if min(m.shape, default=0) < 8 or m.std() < 3 or g[1].std() < 3:
+            return False
+        return float(cv2.matchTemplate(g[1], m, cv2.TM_CCOEFF_NORMED).max()) > 0.8
+
     def vigilar(self, f):
         self._vigias.append(f)
         return lambda: self._vigias.remove(f) if f in self._vigias else None

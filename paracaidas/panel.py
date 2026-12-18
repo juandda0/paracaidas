@@ -1,4 +1,4 @@
-"""Interfaz: la mascota de pie sobre una pastilla, arriba al centro, y la capa de dibujo.
+"""Interfaz: la mascota de pie sobre una pastilla, arriba al centro.
 
 GNOME en Wayland no deja que una app se ubique sola ni quede encima; por XWayland sí.
 Mientras trabaja, los clics atraviesan la interfaz.
@@ -11,7 +11,7 @@ os.environ["QT_QPA_PLATFORM"] = "xcb"
 os.environ["QT_NO_GLIB"] = "1"  # el bucle GLib ya corre en otro hilo
 
 from PyQt6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal  # noqa: E402
-from PyQt6.QtGui import QColor, QCursor, QFont, QImage, QLinearGradient, QPainter, QPen, QRegion  # noqa: E402
+from PyQt6.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QRegion  # noqa: E402
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,  # noqa: E402
                              QScrollArea, QVBoxLayout, QWidget)
 
@@ -21,6 +21,9 @@ try:
     from .mascota_local import ACENTO, AL, AN, BOTON, cuadro  # noqa: E402
 except ImportError:
     from .mascota import ACENTO, AL, AN, BOTON, cuadro  # noqa: E402
+from . import tamano  # noqa: E402
+from .lienzo import Lienzo  # noqa: E402
+from .modelos import NOMBRES  # noqa: E402
 from .piloto import POR_VOZ  # noqa: E402
 
 PIEL, TINTA, CLARO = ACENTO, "#18181b", "#f2f2f4"
@@ -46,55 +49,6 @@ def _fuente(px, peso=QFont.Weight.DemiBold):
 class Senales(QObject):
     """Los hilos del piloto solo hablan con la interfaz por aquí."""
     evento = pyqtSignal(str, object)
-
-
-class Capa(QWidget):
-    """Dibuja sobre toda la pantalla y deja pasar los clics."""
-
-    def __init__(self):
-        super().__init__(None, ENCIMA | Qt.WindowType.X11BypassWindowManagerHint
-                         | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.Tool)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setGeometry(QApplication.primaryScreen().geometry())
-        self.items = []
-
-    def agregar(self, it):
-        self.items = [] if it[0] == "clear" else self.items + [it]
-        self.setVisible(bool(self.items))
-        self.update()
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        k = 1 / self.devicePixelRatioF()
-        p.setFont(_fuente(17))
-        for tipo, v, txt in self.items:
-            v = [q * k for q in v]
-            p.setPen(QPen(QColor(PIEL), 4, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            if tipo == "box":
-                p.drawRoundedRect(QRectF(QPointF(v[0], v[1]), QPointF(v[2], v[3])).adjusted(-4, -4, 4, 4), 8, 8)
-                pos = (v[0] - 4, v[3] + 12)
-            elif tipo == "arrow":
-                a, b = QPointF(v[0], v[1]), QPointF(v[2], v[3])
-                p.drawLine(a, b)
-                d = b - a
-                u = d / max((d.x() ** 2 + d.y() ** 2) ** .5, 1)
-                for s in (1, -1):
-                    p.drawLine(b, b - u * 16 + QPointF(-u.y(), u.x()) * 10 * s)
-                continue
-            else:
-                pos = (v[0], v[1])
-            if txt:
-                r = QRectF(p.fontMetrics().boundingRect(txt)).adjusted(-14, -7, 14, 7)
-                r.moveTopLeft(QPointF(min(max(0, pos[0]), self.width() - r.width()),
-                                      min(max(0, pos[1]), self.height() - r.height())))
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(TINTA))
-                p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-                p.setPen(QColor("white"))
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
 
 
 class Mascota(QWidget):
@@ -203,35 +157,37 @@ class Pastilla(QWidget):
 
     def __init__(self, f):
         super().__init__()
-        self.txt = ""
+        self.txt, self.k = "", 1.0
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 4, 4, 4)
         h.addStretch()
         self.boton = Redondo(f)
         h.addWidget(self.boton)
-        self.setFixedHeight(32)
+        self.medir(1.0)
         self.poner("Listo")
+
+    def medir(self, k):
+        """Crece la letra; el botón y la altura, solo lo que haga falta."""
+        self.k = k
+        self.setFixedHeight(max(32, round(14 * k) + 14))
+        self.poner(self.txt)
 
     def poner(self, t):
         self.txt = " ".join(t.split())
-        self.ancho_txt = self.fontMetricsDe().horizontalAdvance(self.txt)
-        self.setFixedWidth(min(self.ancho_txt, self.MAX) + 14 + 8 + 28)
+        self.ancho_txt = QFontMetrics(_fuente(round(14 * self.k))).horizontalAdvance(self.txt)
+        self.setFixedWidth(min(self.ancho_txt, round(self.MAX * self.k)) + 14 + 8 + 28)
         self.update()
-
-    @staticmethod
-    def fontMetricsDe():
-        from PyQt6.QtGui import QFontMetrics
-        return QFontMetrics(_fuente(14))
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor(0, 0, 0, 38), 1))
         p.setBrush(QColor(CLARO))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 15.5, 15.5)
-        p.setFont(_fuente(14))
+        q = self.height() / 2 - .5
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), q, q)
+        p.setFont(_fuente(round(14 * self.k)))
         r = QRectF(14, 0, self.width() - 14 - 8 - 28, self.height())
-        if self.ancho_txt > self.MAX:  # el final se desvanece, como en la referencia
+        if self.ancho_txt > round(self.MAX * self.k):  # el final se desvanece, como en la referencia
             g = QLinearGradient(r.topLeft(), r.topRight())
             g.setColorAt(0.8, QColor(TINTA))
             g.setColorAt(1, QColor(24, 24, 27, 0))
@@ -249,6 +205,7 @@ class Chat(QFrame):
 
     def __init__(self, al_cerrar, al_borrar):
         super().__init__()
+        self.k, self._items = 1.0, []
         self.setObjectName("chat")
         self.setStyleSheet(f"""#chat {{ background:{CLARO}; border:1px solid #d4d4d8; border-radius:18px; }}
             QScrollArea, #lista {{ background:transparent; border:none; }}
@@ -262,18 +219,16 @@ class Chat(QFrame):
         v.setSpacing(4)
         cab = QHBoxLayout()
         cab.setContentsMargins(12, 0, 4, 0)
-        t = QLabel("Historial")
-        t.setFont(_fuente(15, QFont.Weight.Bold))
+        self._titulo = t = QLabel("Historial")
         t.setStyleSheet(f"color:{TINTA};")
         cab.addWidget(t)
         cab.addStretch()
         self._borrar = QPushButton("Borrar", cursor=Qt.CursorShape.PointingHandCursor)
-        cerrar = QPushButton("Cerrar", cursor=Qt.CursorShape.PointingHandCursor)
+        self._cerrar = cerrar = QPushButton("Cerrar", cursor=Qt.CursorShape.PointingHandCursor)
         self._borrar.clicked.connect(self._pedir_borrar)
         cerrar.clicked.connect(al_cerrar)
         self.al_borrar = al_borrar
         for b in (self._borrar, cerrar):
-            b.setFont(_fuente(13))
             cab.addWidget(b)
         v.addLayout(cab)
         self.area = QScrollArea(widgetResizable=True)
@@ -298,9 +253,24 @@ class Chat(QFrame):
             self._borrar.setText("¿Borrar todo?")
             self._seguro.start()
 
+    def medir(self, k):
+        self.k = k
+        self._titulo.setFont(_fuente(round(15 * k), QFont.Weight.Bold))
+        for b in (self._borrar, self._cerrar):
+            b.setFont(_fuente(round(13 * k)))
+        items, self._items = self._items, []
+        self._limpiar()
+        for it in items:
+            self.agregar(it)
+
     def vaciar(self):
+        self._items = []
+        self._limpiar()
+
+    def _limpiar(self):
         while self.v.count():
             if w := self.v.takeAt(0).widget():
+                w.setParent(None)  # se va ya, no cuando Qt alcance a borrarlo
                 w.deleteLater()
         self._dia = None
         self._nada = self._nota("Aún no me has pedido nada.")
@@ -308,14 +278,16 @@ class Chat(QFrame):
 
     def _nota(self, txt):
         e = QLabel(txt, alignment=Qt.AlignmentFlag.AlignCenter)
-        e.setFont(_fuente(12, QFont.Weight.Medium))
+        e.setFont(_fuente(round(12 * self.k), QFont.Weight.Medium))
         e.setStyleSheet("color:#52525b; padding:6px;")
         self.v.insertWidget(max(0, self.v.count() - 1) if self.v.count() else 0, e)
         return e
 
     def agregar(self, it):
         t, quien, texto = it
+        self._items.append(it)
         if self._nada:
+            self._nada.setParent(None)
             self._nada.deleteLater()
             self._nada = None
         f = time.localtime(t)
@@ -325,12 +297,12 @@ class Chat(QFrame):
             self._nota("Hoy" if hoy else f"{f.tm_mday} {'ene feb mar abr may jun jul ago sep oct nov dic'.split()[f.tm_mon - 1]} {f.tm_year}")
         b = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         b.setText(texto)
-        b.setFont(_fuente(14, QFont.Weight.Medium))
+        b.setFont(_fuente(round(14 * self.k), QFont.Weight.Medium))
         b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         b.setToolTip(time.strftime("%H:%M", f))
         mio = quien == "tu"
         b.setStyleSheet("border-radius:14px; padding:8px 13px; " + (f"background:{TINTA}; color:white;" if mio else f"background:white; color:{TINTA};"))
-        an = min(310, b.fontMetrics().horizontalAdvance(texto) + 40)
+        an = min(round(310 * self.k), b.fontMetrics().horizontalAdvance(texto) + 40)
         b.setFixedSize(an, b.heightForWidth(an))
         self.v.insertWidget(self.v.count() - 1, b, 0, Qt.AlignmentFlag.AlignRight if mio else Qt.AlignmentFlag.AlignLeft)
         QTimer.singleShot(30, self.al_final)
@@ -342,7 +314,7 @@ class Chat(QFrame):
 
 class Panel(QWidget):
     def __init__(self, al_pedir, al_frenar, al_mic, al_salir, al_mover=lambda cajas: None, historial=None,
-                 al_espera=None, usa_espera=lambda: False):
+                 al_espera=None, usa_espera=lambda: False, al_modelo=None, usa_modelo=lambda: "", al_palabras=None, al_olvidar=None):
         # Tipo «dock»: queda fija al minimizar todo, con Super+D y en todos los espacios de
         # trabajo, y GNOME no la pone en Alt+Tab ni avisa que «está lista».
         super().__init__(None, ENCIMA)
@@ -356,28 +328,21 @@ class Panel(QWidget):
         self.espera = False  # micrófono abierto, pendiente solo de oír «Claude»
         self.sen = Senales()
         self.sen.evento.connect(self._evento)
-        self.capa = Capa()
+        self._cajas = []
+        self.capa = Lienzo(ENCIMA, self._zonas)
 
         self.mascota = Mascota()
         self.mascota.tocada.connect(self._alternar_entrada)
         self.pastilla = Pastilla(self._boton)
         self.entrada = QLineEdit(placeholderText="Escribe una orden")
-        self.entrada.setFixedSize(340, 38)
-        self.entrada.setFont(_fuente(14, QFont.Weight.Medium))
-        self.entrada.setStyleSheet(f"""QLineEdit {{ background:{CLARO}; color:{TINTA}; border:1px solid #d4d4d8;
-            border-radius:19px; padding:0 16px; selection-background-color:{PIEL}; }}
-            QLineEdit:focus {{ border:2px solid {PIEL}; padding:0 15px; }}""")
         self.entrada.returnPressed.connect(self._enter)
         self.historial, self.al_espera, self.usa_espera = historial, al_espera, usa_espera
+        self.al_modelo, self.usa_modelo, self.al_palabras, self.al_olvidar = al_modelo, usa_modelo, al_palabras, al_olvidar
         self._chat_abierto = False  # lo que quiere el usuario; mientras trabaja se oculta igual
         self.chat = Chat(lambda: self._ver_chat(False), historial.borrar if historial else lambda: None)
-        self.chat.setFixedSize(Chat.AN, 420)
         for it in historial.items if historial else ():
             self.chat.agregar(it)
         self.burbuja = QLabel(wordWrap=True, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.burbuja.setFont(_fuente(14, QFont.Weight.Medium))
-        self.burbuja.setStyleSheet(f"background:{TINTA}; color:white; border-radius:16px; padding:9px 16px;")
-        self.burbuja.setMaximumWidth(400)
         self.resp = QWidget()
         h = QHBoxLayout(self.resp)
         h.setContentsMargins(0, 0, 0, 0)
@@ -385,9 +350,7 @@ class Panel(QWidget):
         for txt, r, css in (("Sí, hazlo", "Yes, do it.", f"background:{BOTON}; color:white; border:none;"),
                             ("No", "No, do not do it.", f"background:{CLARO}; color:{TINTA}; border:1px solid #d4d4d8;")):
             b = QPushButton(txt, cursor=Qt.CursorShape.PointingHandCursor)
-            b.setFixedHeight(36)
-            b.setFont(_fuente(14))
-            b.setStyleSheet(f"QPushButton {{ {css} border-radius:18px; padding:0 20px; }}")
+            b.setProperty("css", css)
             b.clicked.connect(lambda _, r=r: self._responder(r))
             h.addWidget(b)
         v = QVBoxLayout(self)
@@ -400,10 +363,49 @@ class Panel(QWidget):
         v.addStretch()
         for w in (self.chat, self.entrada, self.burbuja, self.resp):
             w.hide()
-        self._borrar = QTimer(self, singleShot=True, timeout=lambda: self.capa.agregar(("clear", [], "")))
+        self._borrar = QTimer(self, singleShot=True, timeout=self.capa.limpiar)
         self._olvidar = QTimer(self, singleShot=True, timeout=lambda: self._decir(""))
         g = QApplication.primaryScreen().availableGeometry()
         self.move(g.center().x() - ANCHO // 2, g.top() + 4)
+        self._medir(tamano.leer())
+
+    def _medir(self, k):
+        """Aplica el tamaño a todo lo que se lee. La mascota no cambia, ni se mueve de su sitio."""
+        self.k, n = k, lambda v: round(v * k)
+        g, centro = QApplication.primaryScreen().availableGeometry(), self.x() + self.width() // 2
+        self.ancho = min(n(400), g.width() - 40)
+        self.setFixedSize(self.ancho + 40, min(max(ALTO, n(ALTO)), g.height() - 4))
+        self.move(centro - self.width() // 2, self.y())
+        self.pastilla.medir(k)
+        self.entrada.setFixedSize(min(n(340), self.ancho), n(38))
+        self.entrada.setFont(_fuente(n(14), QFont.Weight.Medium))
+        self.entrada.setStyleSheet(f"""QLineEdit {{ background:{CLARO}; color:{TINTA}; border:1px solid #d4d4d8;
+            border-radius:{n(38) // 2}px; padding:0 16px; selection-background-color:{PIEL}; }}
+            QLineEdit:focus {{ border:2px solid {PIEL}; padding:0 15px; }}""")
+        self.chat.setFixedSize(self.ancho, min(n(420), self.height() - 180 - n(38)))
+        self.chat.medir(k)
+        self.burbuja.setFont(_fuente(n(14), QFont.Weight.Medium))
+        self.burbuja.setStyleSheet(f"background:{TINTA}; color:white; border-radius:16px; padding:{n(9)}px {n(16)}px;")
+        for b in self.resp.findChildren(QPushButton):
+            b.setFixedHeight(n(36))
+            b.setFont(_fuente(n(14)))
+            b.setStyleSheet(f"QPushButton {{ {b.property('css')} border-radius:{n(36) // 2}px; padding:0 {n(20)}px; }}")
+        if self.burbuja.isVisible():
+            self._ajustar_burbuja()
+        self._forma()
+
+    def _tamano(self, k):
+        igual = k == self.k
+        tamano.guardar(k)
+        self._medir(k)
+        if not self._caja:  # no taparle una pregunta pendiente
+            self._decir(f"Ya es el más {'grande' if k > 1 else 'pequeño'} que tengo." if igual else f"Así se ve el tamaño {tamano.TAMANOS[k].lower()}.", 5)
+
+    def _ajustar_burbuja(self):
+        # QLabel con ajuste de línea no calcula bien su ancho: se lo damos.
+        t, n = self.burbuja.text(), round(36 * self.k)
+        an = min(self.ancho, self.burbuja.fontMetrics().horizontalAdvance(t) + n)
+        self.burbuja.setFixedSize(QSize(an, self.burbuja.heightForWidth(an)))
 
     # -- forma: solo lo visible recibe clics, y el video ignora esa zona
     def _forma(self):
@@ -418,8 +420,13 @@ class Panel(QWidget):
                     q = r.translated(o)
                     cajas.append(tuple(int(n * k) for n in (q.left(), q.top(), q.right() + 1, q.bottom() + 1)))
             self.setMask(reg)
-            self.al_mover(cajas)
+            self._cajas = cajas
+            self.capa.d.evitar = [QRectF(*(n / k for n in (c[0], c[1], c[2] - c[0], c[3] - c[1]))) for c in cajas]
+            self._zonas()
         QTimer.singleShot(0, f)
+
+    def _zonas(self):
+        self.al_mover(self._cajas + self.capa.cajas)
 
     def moveEvent(self, _):
         self._forma()
@@ -430,6 +437,9 @@ class Panel(QWidget):
     def _atravesable(self, si):
         if w := self.windowHandle():
             w.setFlag(Qt.WindowType.WindowTransparentForInput, si)
+            # Qt reescribe el tipo de ventana al cambiar la bandera y olvida «dock»: salía en Alt+Tab.
+            for v in (False, True):
+                self.setAttribute(Qt.WidgetAttribute.WA_X11NetWmWindowTypeDock, v)
 
     # -- eventos que llegan del piloto y de la voz
     def _evento(self, tipo, d):
@@ -442,13 +452,14 @@ class Panel(QWidget):
             self.pastilla.poner(d)
             m.fijar("pensando")
             self._borrar.stop()
-            self.capa.agregar(("clear", [], ""))
+            self.capa.limpiar()
             self._atravesable(True)
         elif tipo == "termina":
             self.trabajando = False
             self._atravesable(False)
             m.fijar("oyendo" if self.escuchando else "listo")
-            self._borrar.start(12_000)
+            # Una ilustración se mira con más calma que una flecha.
+            self._borrar.start(90_000 if self.capa.d.figuras else 20_000)
             if d:
                 m.cola.clear()
                 m.animar("hecho")
@@ -467,8 +478,17 @@ class Panel(QWidget):
             if e := POR_ACCION.get(d.split(" ", 1)[0]):
                 m.animar(e)
         elif tipo == "dibujo":
-            self.capa.agregar(d)
-            m.animar("dibujando")
+            self.capa.agregar(*d)
+            if not self.capa.vacio:
+                m.animar("dibujando")
+        elif tipo == "libre":
+            self._atravesable(not d)  # tu mouse es tuyo: el botón de parar debe responder
+        elif tipo == "turno":
+            m.fijar("mirando")
+            self._decir(d)
+        elif tipo == "fin_turno":
+            m.fijar("pensando")
+            self._decir("")
         elif tipo == "ti":
             self.pastilla.poner(d)
         elif tipo == "di":
@@ -491,6 +511,13 @@ class Panel(QWidget):
         elif tipo == "chat":
             self._ver_chat(d)
             return
+        elif tipo == "tamano":  # 1 más grande, -1 más pequeño
+            self._tamano(tamano.vecino(self.k, d))
+            return
+        elif tipo == "aviso":
+            if not self._caja:
+                self._decir(d, 4)
+            return
         elif tipo == "dicho":
             self.chat.agregar(d)
             return
@@ -510,9 +537,7 @@ class Panel(QWidget):
         self._olvidar.stop()
         self.burbuja.setText(t)
         if t:
-            # QLabel con ajuste de línea no calcula bien su ancho: se lo damos.
-            an = min(400, self.burbuja.fontMetrics().horizontalAdvance(t) + 36)
-            self.burbuja.setFixedSize(QSize(an, self.burbuja.heightForWidth(an)))
+            self._ajustar_burbuja()
         self.burbuja.setVisible(bool(t))
         if seg:
             self._olvidar.start(int(seg * 1000))
@@ -565,13 +590,37 @@ class Panel(QWidget):
         m.addAction("Cerrar el historial" if self._chat_abierto else "Abrir el historial",
                     lambda: self._ver_chat(not self._chat_abierto))
         m.addAction("Dejar de escuchar" if self.escuchando else "Hablar", self.al_mic)
+        if not self.capa.vacio:
+            m.addAction("Borrar los dibujos", self.capa.limpiar)
         if self.al_espera:
             a = m.addAction("Activarse al decir «Claude»", self.al_espera)
             a.setCheckable(True)
             a.setChecked(self.usa_espera())
+        if self.al_modelo:
+            actual = self.usa_modelo()
+            s = m.addMenu(f"Modelo: {NOMBRES.get(actual, actual)}")
+            for i, nombre in NOMBRES.items():
+                a = s.addAction(nombre, lambda i=i: self._elegir_modelo(i))
+                a.setCheckable(True)
+                a.setChecked(i == actual)
+        s = m.addMenu(f"Tamaño del texto: {tamano.TAMANOS[self.k]}")
+        for k, nombre in tamano.TAMANOS.items():
+            a = s.addAction(nombre, lambda k=k: k != self.k and self._tamano(k))
+            a.setCheckable(True)
+            a.setChecked(k == self.k)
+        if self.al_palabras:
+            m.addAction("Palabras que debe conocer…", self.al_palabras)
+        if self.al_olvidar:
+            m.addAction("Olvidar lo aprendido", self.al_olvidar)
         m.addSeparator()
         m.addAction("Salir", self.al_salir)
         m.exec(e.globalPos())
+
+    def _elegir_modelo(self, i):
+        if i != self.usa_modelo():
+            self.al_modelo(i)
+            if not self._caja:  # no taparle una pregunta pendiente
+                self._decir(f"Desde la próxima orden uso {NOMBRES[i]}.", 4)
 
     def _enter(self):
         if t := self.entrada.text().strip():

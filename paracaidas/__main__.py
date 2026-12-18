@@ -1,27 +1,30 @@
 """python -m paracaidas            panel con voz y texto
 python -m paracaidas "orden"    una sola orden y termina"""
 import argparse
+import os
 import queue
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
 
 from gi.repository import GLib
 
+from . import memoria, modelos, tamano
 from .cerebro import buscar_claude, con_sesion
+from .dibujo import BORRAR
 from .escritorio import SesionMutter, SesionPortal
 from .historial import ABRIR, CERRAR, Historial
 from .ojo import Ojo
 from .piloto import POR_VOZ, REGISTRO, Piloto
-from .voz import ALTO, LLAMADA
+from .voz import ALTO, CALLAR, LLAMADA, PALABRAS, vocabulario
 
 VENTANA = 12  # s que sigue escuchando después de «Claude» o de terminar una tarea
 
 
 def abrir_sesion():
-    import os
     if os.environ.get("PARACAIDAS_AISLADO") == "1" and not os.environ.get("PARACAIDAS_PORTAL"):
         return SesionMutter()
     print("Abriendo el video de la pantalla. Si GNOME pide permiso, enciende «Allow Remote Interaction» y pulsa Share.", flush=True)
@@ -63,11 +66,18 @@ def consola(a):
 
 def panel(a):
     from .panel import Panel, QApplication
-    app = QApplication([])
+    app = QApplication(["paracaidas"])  # sin nombre, GNOME la muestra como «Unknown»
+    app.setApplicationName("paracaidas")
     app.setQuitOnLastWindowClosed(False)
     s, ojo = abrir()
     ordenes, voz = queue.Queue(), {"v": None}
-    SIN_ESPERA = REGISTRO.parent / "sin_espera"  # existe = el usuario apagó «Activarse al decir Claude»
+    # Despertar al oír «Claude» viene apagado: deja el micrófono siempre abierto. Se enciende en el
+    # menú (y se recuerda), o con PARACAIDAS_ESPERA=1 solo para esa vez.
+    CON_ESPERA = REGISTRO.parent / "con_espera"
+
+    def usa_espera():
+        return CON_ESPERA.exists() or os.environ.get("PARACAIDAS_ESPERA") == "1"
+
     oreja = {"fija": False, "hasta": 0.0}  # fija: con el botón; hasta: despierto por la palabra
     carga = threading.Lock()
 
@@ -75,7 +85,7 @@ def panel(a):
 
     def avisar(tipo, d):
         w.sen.evento.emit(tipo, d)
-        if tipo == "di" or (tipo == "termina" and d):
+        if tipo in ("di", "turno") or (tipo == "termina" and d):
             anotar("yo", d)
         elif tipo == "freno":
             anotar("yo", f"Me detuve: {d}.")
@@ -101,12 +111,21 @@ def panel(a):
         if ABRIR.match(t) or CERRAR.match(t):  # lo resuelve el PC: ni tokens ni espera
             avisar("chat", bool(ABRIR.match(t)))
             return
+        if CALLAR.match(t):
+            callar()
+            return
+        if tamano.MAS.match(t) or tamano.MENOS.match(t):
+            avisar("tamano", 1 if tamano.MAS.match(t) else -1)
+            return
+        if BORRAR.match(t) and not p.ocupado:
+            avisar("dibujo", ("clear",))
+            return
         if ALTO.match(t):
-            if p.activo:
+            if p.ocupado:
                 p.frenar("lo pediste")
             return
         anotar("tu", t)
-        if p.activo:
+        if p.ocupado:
             avisar("ti", t)
             p.decir(t, voz)
         else:
@@ -125,6 +144,18 @@ def panel(a):
     def despierto():
         return oreja["fija"] or time.monotonic() < oreja["hasta"]
 
+    def callar():
+        """«Deja de escuchar»: apaga el micrófono; si está trabajando, sigue con lo suyo."""
+        if not despierto():
+            return
+        oreja["fija"], oreja["hasta"] = False, 0.0
+        ajustar_mic()
+        avisar("aviso", "Dejé de escuchar." + (" Di «Claude» para volver." if usa_espera() else ""))
+
+    def editar_palabras():
+        vocabulario()  # crea el archivo si no existe
+        subprocess.Popen(["xdg-open", str(PALABRAS)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def oido(t):
         """Llega cada frase que se oye cerca. Dormido, todo lo que no sea «Claude» se descarta
         aquí mismo: no se guarda, no se muestra y no sale del equipo."""
@@ -134,10 +165,12 @@ def panel(a):
             despertar()
         elif not despierto() or (p.activo and not oreja["fija"]):
             # Trabajando, una conversación de fondo no debe cambiarle la tarea. Frenar sí pasa siempre.
-            if p.activo and ALTO.match(t):
+            if p.ocupado and ALTO.match(t):
                 avisar("oido", t)
             return
-        if t:
+        if CALLAR.match(t):  # aquí, y no en pedir(): no es la respuesta a una pregunta pendiente
+            callar()
+        elif t:
             avisar("oido", t)
 
     def despertar():
@@ -165,7 +198,7 @@ def panel(a):
 
     def ajustar_mic():
         """Micrófono abierto si se está escuchando o si se espera la palabra; si no, cerrado."""
-        if oreja["fija"] or not SIN_ESPERA.exists():
+        if oreja["fija"] or usa_espera():
             threading.Thread(target=abrir_mic, daemon=True).start()
         else:
             if voz["v"]:
@@ -178,16 +211,25 @@ def panel(a):
         ajustar_mic()
 
     def alternar_espera():
-        SIN_ESPERA.parent.mkdir(parents=True, exist_ok=True)
-        SIN_ESPERA.unlink() if SIN_ESPERA.exists() else SIN_ESPERA.touch()
+        CON_ESPERA.parent.mkdir(parents=True, exist_ok=True)
+        CON_ESPERA.unlink() if CON_ESPERA.exists() else CON_ESPERA.touch()
         ajustar_mic()
+
+    def elegir_modelo(m):
+        p.elegido = m
+        modelos.guardar(m)
+
+    def olvidar():
+        p.recetas.borrar()
+        memoria.borrar()
+        avisar("aviso", "Olvidé los pasos y los juegos que había aprendido.")
 
     def velar():
         """Vuelve a dormirse tras VENTANA s sin hablarle. Trabajando, la cuenta no corre."""
         antes = False
         while True:
             time.sleep(0.3)
-            if oreja["hasta"] and (p.activo or w._caja):
+            if oreja["hasta"] and (p.ocupado or w._caja):
                 oreja["hasta"] = time.monotonic() + VENTANA
             if antes and not despierto():
                 oreja["hasta"] = 0.0
@@ -196,7 +238,8 @@ def panel(a):
 
     p = Piloto(s, ojo, a.modelo, avisar=avisar, preguntar=preguntar, reabrir=abrir)
     w = Panel(pedir, p.frenar, alternar_mic, app.quit, al_mover=lambda c: setattr(p.ojo, "ignorar", c), historial=hist,
-              al_espera=alternar_espera, usa_espera=lambda: not SIN_ESPERA.exists())
+              al_espera=alternar_espera, usa_espera=usa_espera,
+              al_modelo=elegir_modelo, usa_modelo=lambda: p.elegido, al_palabras=editar_palabras, al_olvidar=olvidar)
     w.show()
     threading.Thread(target=obrero, daemon=True).start()
     threading.Thread(target=velar, daemon=True).start()
@@ -216,10 +259,12 @@ def panel(a):
 def main():
     ap = argparse.ArgumentParser(prog="paracaidas", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("orden", nargs="?")
-    ap.add_argument("--modelo", default="claude-opus-5-5")
+    ap.add_argument("--modelo", type=modelos.resolver, metavar="|".join(modelos.MODELOS),
+                    help="solo por esta vez (también un id completo). Sin esto, el último que elegiste en el menú")
     ap.add_argument("--voz", action="store_true", help="empezar escuchando")
     ap.add_argument("--probar-voz", action="store_true", help="leer 10 frases y medir cuánto te entiende")
     a = ap.parse_args()
+    a.modelo = a.modelo or modelos.leer()
     if a.probar_voz:
         from .voz import probar
         return probar()

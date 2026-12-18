@@ -1,4 +1,5 @@
-"""Voz local: micrófono -> detección de habla -> Whisper. El audio no sale del PC.
+"""Voz local: micrófono -> quitar lo que suena en el PC -> detección de habla -> Whisper.
+El audio no sale del PC.
 
 Español e inglés, decidido en cada frase. El vocabulario sale de las apps instaladas.
 """
@@ -11,16 +12,30 @@ from pathlib import Path
 
 import numpy as np
 
-HZ = 16000
+from .eco import HZ, N, Eco
+
+# El mismo grupo pone el micrófono y la salida del PC en un solo reloj. Por separado se desfasan
+# de a 5 ms cada tanto, y quitar el eco deja de funcionar.
+_GRUPO = f"node.group=paracaidas-{os.getpid()}"
+
+
+def _grabar(props):
+    return ["pw-record", "-P", f"{{ {props} }}", "--rate", str(HZ), "--channels", "1", "--format", "s16", "--latency", "30ms", "-"]
+
+
 # PARACAIDAS_MIC permite a las pruebas usar audio sintético en vez del micrófono.
-MICROFONO = os.environ["PARACAIDAS_MIC"].split("|") if os.environ.get("PARACAIDAS_MIC") else [
-    "pw-record", "--rate", str(HZ), "--channels", "1", "--format", "s16", "--latency", "30ms", "-"]
+PRUEBA = os.environ.get("PARACAIDAS_MIC")
+MICROFONO = PRUEBA.split("|") if PRUEBA else _grabar(_GRUPO)
+SALIDA = None if PRUEBA else _grabar(f"{_GRUPO} stream.capture.sink=true stream.monitor=true resample.peaks=false")
 MODELO = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
 GUIA = {
-    "es": "Órdenes para el computador: abre Brave, haz clic en Guardar, escribe un correo, baja un poco, cierra la pestaña, abre el historial, detente.",
+    "es": "Órdenes para el computador: abre Brave, haz clic en Guardar, escribe un correo, baja un poco, cierra la pestaña, abre el historial, deja de escuchar, detente.",
     "en": "Commands for the computer: open Brave, click Save, write an email, scroll down a bit, close the tab, open the history, stop.",
 }
 ALTO = re.compile(r"^\W*(para|alto|detente|det[eé]n(te)?|frena|stop|basta|cancela|cancel|halt|wait|espera)\W*$", re.I)
+# Apaga el micrófono, no la tarea.
+CALLAR = re.compile(r"^\W*(?:(?:claude|ya|por favor|ok|okay|bueno|listo)\W+)*(?:(?:deja|deje|dejar|para|pare|parar|det[eé]n|detente)\W+de\W+(?:escuchar|o[ií]r)(?:me|nos)?"
+                    r"|no\W+(?:me\W+)?escuches(?:\W+m[aá]s)?|(?:apaga|cierra|silencia)\W+el\W+micr[oó]fono|stop\W+listening|turn\W+off\W+the\W+mic(?:rophone)?)(?:\W+(?:ya|por favor|please|claude))*\W*$", re.I)
 # La palabra que lo despierta. Whisper a veces oye «cloud» o «clod»: esas solo valen si van solas,
 # para que «cloud storage…» en un video no lo active.
 _SALUDO = r"^\W*(?:(?:hey|oye|ey|ok|okay|hola)\W+)?"
@@ -40,7 +55,7 @@ def _cargar_cuda():
 
 
 # Una lista corta ayuda; una larga empeora (con 60 nombres bajó de 94 % a 73 %).
-COMUNES = "Brave, Excalidraw, Obsidian, WhatsApp, Gmail, YouTube, GitHub, Claude, Firebase, Spotify"
+COMUNES = "Brave, Excalidraw, Obsidian, WhatsApp, Gmail, YouTube, GitHub, Claude, Fable, Postman, Firebase, Spotify"
 PALABRAS = Path.home() / ".config/paracaidas/palabras.txt"
 
 
@@ -54,10 +69,86 @@ def vocabulario(maximo=25):
     return ", ".join(dict.fromkeys(["Claude", *[q.strip() for q in re.split(r"[,\n]", t) if q.strip()]][:maximo]))
 
 
+# Frases que quedan abiertas: una coma, puntos suspensivos o una palabra que pide otra.
+_SIGUE = re.compile(r"(?:,|\.\.\.|…|\w\W+(?:y|o|ni|que|de|del|en|el|la|los|las|un|una|unos|unas|a|al|con|sin|para|por|pero|porque|como|cuando|donde|su|tu|mi|"
+                    r"and|or|the|an|to|of|with|for|but|because|my|your))\W*$", re.I)
+
+
+def espera_tras(txt):
+    """Segundos de silencio para dar la frase por terminada, según lo que se alcanzó a oír."""
+    if ALTO.match(txt):
+        return 0.3  # frenar no espera
+    return 1.5 if _SIGUE.search(txt) else 0.6
+
+
+class Tubo:
+    """Lee el audio de un programa en su propio hilo, para emparejar dos grabaciones sin bloquearse."""
+
+    def __init__(self, orden):
+        self.p = subprocess.Popen(orden, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.cv, self.datos, self.vivo = threading.Condition(), bytearray(), True
+        threading.Thread(target=self._leer, daemon=True).start()
+
+    def _leer(self):
+        while d := self.p.stdout.read1(8192):
+            with self.cv:
+                self.datos += d
+                self.cv.notify_all()
+        with self.cv:
+            self.vivo = False
+            self.cv.notify_all()
+
+    def tomar(self, n, limite=None):
+        """n muestras, o None si no llegaron a tiempo o se cerró."""
+        with self.cv:
+            self.cv.wait_for(lambda: len(self.datos) >= 2 * n or not self.vivo, limite)
+            if len(self.datos) < 2 * n:
+                return None
+            d = bytes(self.datos[:2 * n])
+            del self.datos[:2 * n]
+        return np.frombuffer(d, np.int16).astype(np.float32) / 32768
+
+    def dejar(self, n=0):
+        """Descarta lo atrasado y conserva las últimas n muestras."""
+        with self.cv:
+            sobra = len(self.datos) // 2 - n
+            if sobra > 0:
+                del self.datos[:2 * sobra]
+
+    def cerrar(self):
+        self.p.terminate()
+        threading.Thread(target=self.p.wait, daemon=True).start()  # sin procesos zombis
+
+
+def solo_tu_voz(mic, salida, eco):
+    """Trozos de 0,1 s del micrófono, ya sin lo que suena en el PC."""
+    if salida:
+        with salida.cv:
+            salida.cv.wait_for(lambda: salida.datos or not salida.vivo, 1.5)
+    emparejar, junto = True, []
+    while True:
+        if salida and emparejar and salida.datos:
+            # Comparten reloj: basta con que empiecen juntas. Se bota lo grabado antes.
+            mic.dejar()
+            salida.dejar()
+            emparejar = False
+        if (m := mic.tomar(N)) is None:
+            return
+        if salida:
+            r = None if emparejar else salida.tomar(N, 0.2)
+            emparejar = r is None  # cambió o se fue el parlante: seguir oyendo y empezar de nuevo cuando vuelva
+            m = eco.bloque(m, np.zeros(N) if r is None else r).astype(np.float32)
+        junto.append(m)
+        if len(junto) == 6:
+            yield np.concatenate(junto)
+            junto = []
+
+
 class Voz:
     def __init__(self, al_oir, modelo=MODELO, estado=lambda s: None):
         self.al_oir, self.estado, self._p = al_oir, estado, None
         self.ms, self.idioma, self.seguridad = [], "es", 0.0
+        self._salida, self.eco = None, Eco()
         self.claves = vocabulario()
         try:
             _cargar_cuda()
@@ -117,27 +208,26 @@ class Voz:
 
     def empezar(self):
         if not self._p:
-            self._p = subprocess.Popen(MICROFONO, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            threading.Thread(target=self._oir, args=(self._p,), daemon=True).start()
+            self.claves = vocabulario()  # por si lo editaste
+            self._p, self._salida = Tubo(MICROFONO), Tubo(SALIDA) if SALIDA else None
+            threading.Thread(target=self._oir, args=(self._p, self._salida), daemon=True).start()
 
     def parar(self):
-        if self._p:
-            self._p.terminate()
-            self._p = None
+        for t in (self._p, self._salida):
+            if t:
+                t.cerrar()
+        self._p = self._salida = None
 
-    def _trozos(self, p):
-        while d := p.stdout.read(HZ // 10 * 2):  # 100 ms
-            yield np.frombuffer(d[:len(d) // 2 * 2], np.int16).astype(np.float32) / 32768
-
-    def _oir(self, p):
-        for txt in self.frases(self._trozos(p)):
+    def _oir(self, p, salida):
+        self.eco = Eco()
+        for txt in self.frases(solo_tu_voz(p, salida, self.eco)):
             if self._p is not p:
                 return
             self.al_oir(txt)
 
-    def frases(self, trozos, silencio=0.6):
-        """Corta por silencios. Transcribe al primer hueco de 0,25 s, por adelantado, y
-        entrega el texto a los 0,6 s si de verdad terminaste de hablar."""
+    def frases(self, trozos):
+        """Corta por silencios. Transcribe al primer hueco de 0,25 s, por adelantado, y con ese
+        texto decide cuánto esperar: 0,6 s, o 1,5 s si la frase quedó abierta."""
         from faster_whisper.vad import VadOptions, get_speech_timestamps
         op = VadOptions(threshold=0.45, min_speech_duration_ms=150, min_silence_duration_ms=200, speech_pad_ms=0)
         buf, previo, hablando = np.zeros(0, np.float32), None, False
@@ -163,7 +253,8 @@ class Voz:
                     c["txt"] = self.transcribir(a)
                 previo["h"] = threading.Thread(target=adelantar, daemon=True)
                 previo["h"].start()
-            if (hueco >= silencio and previo) or len(buf) > HZ * 28:
+            lista = previo and (hueco >= 1.5 or hueco >= espera_tras(previo.get("txt", "y")))
+            if lista or len(buf) > HZ * 28:
                 if previo:
                     previo["h"].join()
                 txt = previo["txt"] if previo else self.transcribir(buf)
@@ -183,18 +274,19 @@ def probar():
               "Open Brave and search for flights to Bogota", "Scroll down and click on Save", "Open the history", "Stop"]
     print("Cargando el modelo…", flush=True)
     v = Voz(None)
-    v._p = subprocess.Popen(MICROFONO, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    v._p, v._salida = Tubo(MICROFONO), Tubo(SALIDA) if SALIDA else None
     norm = lambda x: re.sub(r"[^\w ]", "", x.lower()).split()
-    oido, bien, total = v.frases(v._trozos(v._p)), 0, 0
+    oido, bien, total = v.frases(solo_tu_voz(v._p, v._salida, v.eco)), 0, 0
     v.estado = lambda e: print("   no te entendí, repite") if e == "dudoso" else None
-    print(f"Reconoce en: {v.donde}. Lee en voz alta cada frase (Ctrl+C para salir).")
+    print(f"Reconoce en: {v.donde}. Lee en voz alta cada frase (Ctrl+C para salir).\n"
+          "Pon un video con voz en el parlante: así se mide también si lo ignora.")
     try:
         for f in frases:
             print(f"\n» {f}", flush=True)
             r = next(oido)
             m = sum(q.size for q in difflib.SequenceMatcher(None, norm(f), norm(r)).get_matching_blocks())
             bien, total = bien + m, total + len(norm(f))
-            print(f"  {r}   [{v.idioma}, {v.ms[-1]:.0f} ms, {m}/{len(norm(f))} palabras]")
+            print(f"  {r}   [{v.idioma}, {v.ms[-1]:.0f} ms, {m}/{len(norm(f))} palabras{v.eco.resumen()}]")
     except KeyboardInterrupt:
         pass
     finally:

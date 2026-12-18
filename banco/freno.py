@@ -22,6 +22,7 @@ alto.set(); h.join(); d = np.array(d); print(f"propio: n={len(d)} p50 {np.median
 from paracaidas.manos import Frenado
 from paracaidas.piloto import Piloto
 import random
+N = int(sys.argv[1]) if len(sys.argv) > 1 else 25
 o = Ojo(s); P = Piloto(s, o); H = P.manos; random.seed(4)
 def trabajar(r):
     try:
@@ -30,13 +31,13 @@ def trabajar(r):
 def ronda(toque):
     H.alto_total.clear(); s.ultima_entrada = time.monotonic(); P.activo = True; r = {"fin": time.monotonic() + 2.5}; h = threading.Thread(target=trabajar, args=(r,)); h.start(); time.sleep(random.uniform(.2, .9))
     falso = H.alto_total.is_set(); t = time.monotonic(); toque(); ok = H.alto_total.wait(1); dt = (time.monotonic() - t) * 1000; h.join(); P.activo = False; return falso, dt if ok else None
-def mover():
-    for i in range(20):
+def mover(n=20):
+    for i in range(n):
         m.mover(600 + i * 3, 400)
         if H.alto_total.is_set(): return
         time.sleep(.008)
 def una(): m.tecla(0xFF1B, True); time.sleep(.07); m.tecla(0xFF1B, False)  # lo que dura una pulsación humana
 def clicar(): m.boton("der", True); time.sleep(.08); m.boton("der", False)
-for n, f in (("mover el mouse", mover), ("una pulsación de Esc", una), ("un clic", clicar)):
-    R = [ronda(f) for _ in range(25)]; v = [b for _, b in R if b is not None]; print(f"{n}: frenó {len(v)}/25, p50 {np.median(v):.0f} ms, max {max(v):.0f} ms, frenos falsos {sum(a for a, _ in R)}", flush=True)
+for n, f in (("mover el mouse 0,16 s", mover), ("mover el mouse 0,5 s", lambda: mover(62)), ("una pulsación de Esc", una), ("un clic", clicar)):
+    R = [ronda(f) for _ in range(N)]; v = [b for _, b in R if b is not None]; print(f"{n}: frenó {len(v)}/{N}, p50 {np.median(v):.0f} ms, max {max(v):.0f} ms, frenos falsos {sum(a for a, _ in R)}", flush=True)
 P.activo = True; H.alto_total.clear(); s.ultima_entrada = time.monotonic(); trabajar({"fin": time.monotonic() + 20}); print("20 s trabajando sin tocar nada, ¿freno falso?:", H.alto_total.is_set(), "| trabadas", trabadas(), flush=True); os._exit(0)

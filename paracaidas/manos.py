@@ -6,12 +6,12 @@ import time
 
 import cv2
 import numpy as np
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 TECLAS = {"enter": 0xFF0D, "tab": 0xFF09, "esc": 0xFF1B, "backspace": 0xFF08, "delete": 0xFFFF,
           "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53, "home": 0xFF50,
           "end": 0xFF57, "pageup": 0xFF55, "pagedown": 0xFF56, "space": 0x20, "ctrl": 0xFFE3,
-          "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB, "menu": 0xFF67,
+          "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB, "menu": 0xFF67, "print": 0xFF61,
           **{f"f{i}": 0xFFBD + i for i in range(1, 13)}}
 
 
@@ -21,6 +21,13 @@ class Frenado(Exception):
 
 class SesionCerrada(Exception):
     """GNOME cortó el acceso a la pantalla: no se puede seguir."""
+
+
+def _espera_repeticion():
+    """Segundos que espera GNOME antes de repetir una tecla hundida, según la configuración del usuario."""
+    e = Gio.SettingsSchemaSource.get_default()
+    e = e and e.lookup("org.gnome.desktop.peripherals.keyboard", True)
+    return max(0.1, Gio.Settings.new_full(e, None, None).get_uint("delay") / 1000) if e else 0.5
 
 
 def keysym(c):
@@ -83,6 +90,7 @@ class Manos:
         self.interrumpido = lambda: False  # el usuario cambió la orden a mitad de tarea
         self.t_accion = time.monotonic()  # inicio de la última acción, para asentar()
         self._candado = threading.RLock()  # un reflejo nunca parte en dos una acción
+        self.retoque = min(0.4, _espera_repeticion() * 0.8)  # s; ver retocar()
 
     # -- primitivas
     def _vivo(self):
@@ -97,16 +105,23 @@ class Manos:
 
     # Mientras emitimos sin parar, nuestros eventos tapan los del usuario. Cada RAFAGA s se
     # deja un HUECO en silencio para que _guardia() pueda notar que tocó algo.
-    RAFAGA, HUECO = 0.09, 0.045
-    _hueco = 0.0
+    # Si GNOME responde lento (`demora`, la mide _guardia), el hueco crece: hacen falta unas cinco
+    # respuestas para distinguir tu mano de teclas nuestras que registró tarde.
+    RAFAGA, HUECO = 0.09, 0.065
+    _hueco = demora = 0.0
+    _barra = False  # el foco acaba de ir a la barra de direcciones
 
     def _respirar(self):
-        ahora = time.monotonic()
-        if ahora - self.s.ultima_entrada >= self.HUECO:
+        ahora, hueco = time.monotonic(), self.HUECO + 5 * self.demora
+        if ahora - self.s.ultima_entrada >= hueco:
             self._hueco = ahora  # ya hubo silencio por su cuenta
         elif ahora - self._hueco > self.RAFAGA:
-            self._pausa(self.HUECO)
+            self._pausa(hueco)
             self._hueco = time.monotonic()
+
+    # Muchos juegos no atienden el clic o la tecla: miran en cada cuadro (hasta 33 ms) si sigue
+    # hundido y si el puntero ya estaba encima. Un toque de 0 ms no existe para ellos.
+    PULSO, APUNTA = 0.06, 0.04
 
     def clic(self, x, y, boton="izq", veces=1):
         with self._candado:
@@ -114,12 +129,39 @@ class Manos:
             self._vivo()
             self.t_accion = time.monotonic()
             self.s.mover(x, y)
-            with self.s.cerrojo:
-                for _ in range(veces):
-                    try:
-                        self.s.boton(boton, True)
-                    finally:
-                        self.s.boton(boton, False)
+            # El cerrojo no se retiene mientras dura: si frenas a mitad, el freno suelta el botón.
+            for i in range(veces):
+                self._pausa(self.PULSO / 3 if i else self.APUNTA)
+                self._vivo()
+                try:
+                    self.s.boton(boton, True)
+                    self._pausa(self.PULSO)
+                finally:
+                    self.s.boton(boton, False)
+
+    def pulsar(self, k, seg=None):
+        """Una tecla sostenida `seg` segundos. Si frenas a mitad, se suelta ahí mismo."""
+        with self._candado:
+            self._respirar()
+            self._vivo()
+            self.t_accion = time.monotonic()
+            fin = time.monotonic() + (self.PULSO if seg is None else seg)
+            try:
+                self.s.tecla(k, True)
+                while (falta := fin - time.monotonic()) > self.retoque:
+                    self._pausa(self.retoque)
+                    self.retocar(k)
+                self._pausa(max(0, falta))
+            finally:
+                self.s.tecla(k, False)
+
+    def retocar(self, k):
+        """Suelta y vuelve a hundir en el mismo instante. Pasado medio segundo GNOME empieza a repetir
+        la tecla, y esas repeticiones son idénticas a una persona escribiendo: frenaban solas."""
+        with self.s.cerrojo:
+            self._vivo()
+            self.s.tecla(k, False)
+            self.s.tecla(k, True)
 
     def arrastrar(self, pts):
         with self._candado:
@@ -128,12 +170,14 @@ class Manos:
             self.s.mover(*pts[0])
             self.s.boton("izq", True)
             try:
+                self._pausa(self.APUNTA)
                 for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
                     n = max(4, int(max(abs(xb - xa), abs(yb - ya)) / 25))
                     for i in range(1, n + 1):
                         self.s.mover(xa + (xb - xa) * i / n, ya + (yb - ya) * i / n)
                         self._pausa(0.004)
                         self._respirar()
+                self._pausa(self.APUNTA)
             finally:
                 self.s.boton("izq", False)
 
@@ -149,19 +193,27 @@ class Manos:
                 if k is None and len(p) != 1:
                     raise ValueError(f"tecla desconocida: {p}")
                 ks.append(k or keysym(p.lower() if len(partes) > 1 else p))
+            if len(ks) == 1:
+                return self.pulsar(ks[0])
             self.s.combinar(ks)
 
     # Lo que cualquier teclado latino produce con una sola tecla. El resto (tildes, ñ,
     # ^ ` ~, emojis) depende de la distribución activa y GNOME lo descarta en silencio.
     _SEGURO = re.compile(r"[A-Za-z0-9 .,;:_\-+/()=?!@#$%&*'\"<>\n\t]*")
 
-    def escribir(self, txt):
+    def escribir(self, txt, enter=True):
+        """enter=False: un salto de línea es Shift+Enter, que en un chat baja de renglón sin enviar."""
         with self._candado:
             self.t_accion = time.monotonic()
             # Por tramos entre Tab y Enter: esos sí van como teclas, mueven el foco.
             for tramo in re.split(r"([\n\t])", txt):
                 self._vivo()
                 tecleable = self._SEGURO.fullmatch(tramo)
+                if tramo == "\n" and not enter:
+                    self._respirar()
+                    self._vivo()
+                    self.s.combinar([TECLAS["shift"], TECLAS["enter"]])
+                    continue
                 if tecleable and len(tramo) <= 60:
                     self._teclear(tramo)
                     continue
@@ -229,7 +281,9 @@ class Manos:
     def ejecutar(self, linea):
         """Ejecuta una línea. Devuelve una nota para Claude, o None."""
         op, _, resto = linea.strip().partition(" ")
-        e = self.escala
+        e, barra = self.escala, self._barra
+        if op != "w":
+            self._barra = op == "k" and resto.strip().lower() in ("ctrl+l", "ctrl+t")
 
         def nums(n, txt=resto):
             v = [float(q) for q in re.findall(r"-?\d+(?:\.\d+)?", txt)]
@@ -256,11 +310,19 @@ class Manos:
             self.s.rueda(max(-30, min(30, p)))
         elif op == "k":
             self.combo(resto)
+        elif op == "h":
+            tecla, _, ms = resto.partition(" ")
+            k = TECLAS.get(tecla.lower()) or (keysym(tecla) if len(tecla) == 1 else None)
+            if not k:
+                raise ValueError(f"tecla desconocida: {tecla}")
+            self.pulsar(k, min(5000.0, max(20.0, float(ms or 500))) / 1000)
         elif op == "t":
-            self.escribir(resto.replace("\\n", "\n").replace("\\t", "\t"))
+            if barra:  # Shift+Enter en la barra de direcciones abre otra ventana
+                resto = re.sub(r"(?:\\n|\s)+$", "", resto)
+            self.escribir(resto.replace("\\n", "\n").replace("\\t", "\t"), enter=False)
         elif op == "w":
             self._vivo()
-            self.ojo.asentar(self.t_accion)
+            self.ojo.asentar(self.t_accion, quieto=0.12)  # lo que se abre tarda un poco en empezar a verse
         elif op == "r":
             return self._reflejo(resto, e)
         else:

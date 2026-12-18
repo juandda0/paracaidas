@@ -20,7 +20,7 @@ if modo == "vivo":
         h.join(10); s = c["s"]; ojo = Ojo(s)
     p = Piloto(s, ojo, MOD, avisar=lambda t, d: acc.append((t, d)), preguntar=lambda q: "sí"); p._vigilar_usuario = False
     a = lanzar(); time.sleep(2.0); t0 = time.monotonic(); fin = p.hacer(TXT, 40); res["total"] = time.monotonic() - t0
-    r = [m["reaccion"] for m in p.medidas if m["reaccion"]]; res.update(turnos=len(p.medidas), reaccion_ms=[round(q*1000) for q in r], acciones=len(acc), final=fin)
+    r = [m["reaccion"] for m in p.medidas if m["reaccion"]]; res.update(tokens={q: p.total[q] for q in ("nuevo", "cache", "salida")}, turnos=len(p.medidas), reaccion_ms=[round(q*1000) for q in r], acciones=len(acc), final=fin)
     if os.environ.get("VER"): print(*acc, sep="\n")
     cv2.imwrite(os.environ.get("FOTO", H + "/f.png"), ojo.actual.bgr); p.cerrar(); ojo.cerrar()
 else:
@@ -32,6 +32,7 @@ else:
                 extra=("--tools", "", "--mcp-config", json.dumps(cfg), "--allowedTools", "mcp__pc"))
     a = lanzar(); time.sleep(2.0); t0 = time.monotonic()
     for k, v in c.turno(TXT):
+        if k == "fin": res["tokens"] = {q: v.get(q) for q in ("nuevo", "cache", "salida")}
         if k == "fin" and v["error"]: res["error"] = v["error"][:300]
     res["total"] = time.monotonic() - t0; L = [json.loads(q) for q in open(log)]
     r = [b["t"] - q["t"] for q, b in zip(L, L[1:]) if q["n"] == "captura" and b["n"] != "captura"]; res.update(turnos=len(r) + 1, reaccion_ms=[round(q*1000) for q in r]); c.cerrar()

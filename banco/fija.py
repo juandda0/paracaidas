@@ -15,7 +15,20 @@ open(guion, "w").write("""14|es-419|La reunión es mañana a las diez de la mañ
 """)
 env = {**os.environ, "PARACAIDAS_PORTAL": "1", "PARACAIDAS_MASCOTA": "publica", "HF_HOME": os.environ["REAL_HOME"] + "/.cache/huggingface", "PARACAIDAS_MIC": f"{sys.executable}|{AQ}/mic_falso.py|{guion}"}
 a = [subprocess.Popen(["/usr/bin/python3", "-W", "ignore", f"{AQ}/formulario.py", os.environ["HOME"] + "/r.json"], stderr=subprocess.DEVNULL)]; time.sleep(2)
-p = subprocess.Popen([sys.executable, "-W", "ignore", "-m", "paracaidas"], cwd=AQ + "/..", env=env)
+def abrir(**mas): return subprocess.Popen([sys.executable, "-W", "ignore", "-m", "paracaidas"], cwd=AQ + "/..", env={**env, **mas})
+def microfono(): return subprocess.run(["pgrep", "-P", str(p.pid), "-f", "mic_falso"], capture_output=True).returncode == 0
+# 1. De fábrica: micrófono cerrado hasta pulsar el botón, y cerrado otra vez al pulsarlo de nuevo.
+p = abrir(); time.sleep(9); r = [microfono()]; foto = om.actual.bgr[30:140, 500:780].copy()
+def hasta(v, seg):
+    t = time.monotonic()
+    while microfono() != v and time.monotonic() - t < seg: time.sleep(.1)
+    return microfono(), round(time.monotonic() - t, 1)
+def boton():  # el círculo negro de la pastilla, donde esté
+    z = om.actual.bgr[132:160, 560:760]; ys, xs = np.nonzero((z < 80).all(2) & (z.max(2) - z.min(2) < 10)); k = xs > np.percentile(xs, 60); xs, ys = xs[k], ys[k]; cv2.imwrite(F + "/fija_boton.png", om.actual.bgr[30:180, 480:800]); return 560 + float(np.percentile(xs, 90)) - 8, 132 + float(np.median(ys))
+H.clic(*boton()); a1 = hasta(True, 40); r.append(a1[0]); time.sleep(1); H.clic(*boton()); a2 = hasta(False, 5); r.append(a2[0]); print("tiempos:", a1, a2, flush=True)
+time.sleep(.5); print("micrófono de fábrica / con el botón / al apagarlo:", r, "BIEN" if r == [False, True, False] else "MAL", flush=True); cv2.imwrite(F + "/fija_fabrica.png", foto); p.send_signal(15); p.wait(10); time.sleep(1)
+# 2. Con la opción encendida.
+p = abrir(PARACAIDAS_ESPERA="1")
 def ver(x=640, y=100):
     z = om.actual.bgr[y - 70:y + 60, x - 60:x + 60]; return int((np.abs(z.astype(int) - PIEL[::-1]).max(2) < 12).sum()) > 400
 def chat(): z = om.actual.bgr[150:540, 450:830]; return bool((np.abs(z.astype(int) - 243).max(2) < 4).mean() > .5)
