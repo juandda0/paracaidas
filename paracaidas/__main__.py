@@ -13,7 +13,6 @@ import time
 from gi.repository import GLib
 
 from . import memoria, modelos, tamano
-from .cerebro import buscar_claude, con_sesion
 from .dibujo import BORRAR
 from .escritorio import SesionMutter, SesionPortal
 from .historial import ABRIR, CERRAR, Historial
@@ -22,6 +21,12 @@ from .piloto import POR_VOZ, REGISTRO, Piloto
 from .voz import ALTO, CALLAR, LLAMADA, PALABRAS, vocabulario
 
 VENTANA = 12  # s que sigue escuchando después de «Claude» o de terminar una tarea
+SIN_PROBAR = "No está medido con este motor: puede enviar o borrar sin preguntarte. Vigílalo."
+SIN_MODELO = f"""No hay ningún modelo que usar. Elige una:
+  - Claude con tu suscripción: instala el CLI `claude` y corre `claude auth login`.
+  - Un modelo abierto o de otra empresa: paracaidas --modelo ollama:NOMBRE (o {', '.join(k for k in modelos.PUERTAS if k != 'ollama')}).
+  - Otra suscripción, por su CLI: paracaidas --modelo {' | '.join(modelos.AGENTES)}.
+  - O descríbelo en {modelos.PROPIOS} (ver README)."""
 
 
 def abrir_sesion():
@@ -216,8 +221,12 @@ def panel(a):
         ajustar_mic()
 
     def elegir_modelo(m):
+        """Devuelve qué decirle al usuario."""
+        if f := modelos.falta(m):
+            return f
         p.elegido = m
         modelos.guardar(m)
+        return f"Desde la próxima orden uso {modelos.nombre(m)}." + ("" if modelos.probado(m) else " " + SIN_PROBAR)
 
     def olvidar():
         p.recetas.borrar()
@@ -259,8 +268,9 @@ def panel(a):
 def main():
     ap = argparse.ArgumentParser(prog="paracaidas", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("orden", nargs="?")
-    ap.add_argument("--modelo", type=modelos.resolver, metavar="|".join(modelos.MODELOS),
-                    help="solo por esta vez (también un id completo). Sin esto, el último que elegiste en el menú")
+    ap.add_argument("--modelo", type=modelos.resolver, metavar="MODELO",
+                    help=f"solo por esta vez: {', '.join(modelos.MODELOS)}; puerta:modelo (ollama:qwen2.5vl:7b, openrouter:…); "
+                         f"{', '.join(modelos.AGENTES)}; o un bloque de modelos.toml. Sin esto, el último que elegiste en el menú")
     ap.add_argument("--voz", action="store_true", help="empezar escuchando")
     ap.add_argument("--probar-voz", action="store_true", help="leer 10 frases y medir cuánto te entiende")
     a = ap.parse_args()
@@ -268,8 +278,12 @@ def main():
     if a.probar_voz:
         from .voz import probar
         return probar()
-    if not con_sesion():
-        sys.exit(f"Falta iniciar sesión con tu suscripción:\n  {buscar_claude()} auth login")
+    if not a.modelo:
+        sys.exit(SIN_MODELO)
+    if f := modelos.falta(a.modelo):
+        sys.exit(f)
+    if not modelos.probado(a.modelo):
+        print(f"{modelos.nombre(a.modelo)}: {SIN_PROBAR}", flush=True)
     consola(a) if a.orden else panel(a)
 
 

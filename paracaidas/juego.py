@@ -378,7 +378,7 @@ class Juego:
                 while "\n" in buf:
                     l, buf = buf.split("\n", 1)
                     if l.strip():
-                        self._apuntar("claude", l.strip())
+                        self._apuntar("modelo", l.strip())
                         yield l.strip()
             else:
                 self._gasto(v)
@@ -386,7 +386,7 @@ class Juego:
                 if v["error"] and not self.m.alto_total.is_set() and self.p.nuevas.empty():
                     raise RuntimeError(v["error"])
         if buf.strip():
-            self._apuntar("claude", buf.strip())
+            self._apuntar("modelo", buf.strip())
             yield buf.strip()
 
     def _estado_jugador(self):

@@ -11,8 +11,8 @@ def usa(p):  # lo que de verdad recibió el CLI, no lo que dice la interfaz
     q = subprocess.run(["ps", "--ppid", str(p.pid), "-ww", "-o", "args="], capture_output=True, text=True).stdout
     return re.findall(r"--model (\S+)", q)
 def ver(que, hay, espero): b = hay == espero; mal[0] += not b; print(f"{que:44s} {'BIEN' if b else 'MAL'}  {hay}", flush=True)
-def elegir(pos):  # clic derecho; «Modelo» es la penúltima fila del menú
-    H.clic(640, 100, "der"); time.sleep(.6); H.combo("up"); H.combo("up"); time.sleep(.2); H.combo("right"); time.sleep(.5); foto()
+def elegir(pos):  # clic derecho; «Modelo» es la quinta fila desde abajo: Salir, Olvidar, Palabras, Tamaño, Modelo
+    H.clic(640, 100, "der"); time.sleep(.6); [H.combo("up") for _ in range(5)]; time.sleep(.2); H.combo("right"); time.sleep(.5); foto()
     H.combo("home"); [H.combo("down") for _ in range(pos)]; time.sleep(.2); foto(); H.combo("enter"); time.sleep(.6); foto()
 def orden(t): H.clic(640, 100); time.sleep(.6); H.escribir(t); H.combo("enter"); time.sleep(7)
 a = subprocess.Popen(["/usr/bin/python3", "-W", "ignore", f"{AQ}/formulario.py", os.environ["HOME"] + "/r.json"], stderr=subprocess.DEVNULL); time.sleep(2)

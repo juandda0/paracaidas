@@ -1,12 +1,13 @@
 # Paracaídas
 
 Control del computador por voz y texto para **GNOME en Wayland**. Mira la pantalla como video en vivo en vez de
-pedir capturas, y usa el CLI oficial `claude` que cada quien tenga instalado, con su propia sesión.
+pedir capturas, y trabaja con el modelo que tengas: Claude con tu suscripción, un modelo abierto en tu PC o en
+un servidor, o el CLI de otra suscripción.
 
 ![La interfaz con el historial abierto](docs/interfaz.png)
 
-> **Experimental.** Mueve tu mouse, escribe con tu teclado y envía imágenes de tu pantalla completa a Anthropic.
-> Vigílalo, y no lo uses con contraseñas ni datos sensibles a la vista.
+> **Experimental.** Mueve tu mouse, escribe con tu teclado y envía imágenes de tu pantalla completa a quien sirva el
+> modelo que elijas (con un modelo local no salen de tu PC). Vigílalo, y no lo uses con contraseñas ni datos sensibles a la vista.
 >
 > Proyecto personal, sin relación con Anthropic, OpenAI ni GNOME. La interfaz se inspira en Skydive de ChatGPT.
 
@@ -17,7 +18,7 @@ Probado solo en Debian 13 con GNOME 48, una pantalla de 1080p y una NVIDIA RTX 2
 ```bash
 sudo apt install python3-gi python3-gi-cairo python3-pyqt6 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire pipewire-bin libxcb-cursor0 bubblewrap
 git clone https://github.com/juandda0/paracaidas && cd paracaidas
-claude auth login     # tu propia cuenta, en el CLI oficial
+claude auth login     # si vas a usar Claude: tu propia cuenta, en el CLI oficial. Para otro modelo, ver «Modelos»
 ./iniciar.sh          # la primera vez prepara el entorno (necesita uv)
 ```
 
@@ -31,6 +32,7 @@ paracaidas                # la mascota arriba al centro
 paracaidas --voz          # empieza escuchando
 paracaidas "orden"        # una sola orden por terminal
 paracaidas --modelo haiku # opus, fable, sonnet o haiku, solo por esta vez
+paracaidas --modelo ollama:qwen2.5vl:7b   # un modelo abierto en tu PC; ver «Modelos»
 paracaidas --probar-voz   # lee 10 frases y mide cuánto te entiende
 ```
 
@@ -61,7 +63,50 @@ La primera vez GNOME pide permiso: enciende **Allow Remote Interaction** y pulsa
 - "Abre el historial" / "open the history": la conversación, sin gastar tokens.
 - Nombres que entienda mal: clic derecho → "Palabras que debe conocer…". Pocos: con 60 empeora. Vale al volver a abrir el micrófono.
 
-Necesita `claude` con sesión de suscripción (`claude auth login`). No usa la API.
+## Modelos
+
+Necesita un modelo que vea imágenes. Hay tres formas de dárselo; la que elijas queda en clic derecho → Modelo.
+
+| Vía | Cómo se elige | Qué necesita |
+|---|---|---|
+| Claude, con tu suscripción | `opus`, `fable`, `sonnet`, `haiku` | El CLI `claude` con sesión (`claude auth login`). No usa la API de Anthropic. |
+| Un servidor con el protocolo de OpenAI | `puerta:modelo` | Puertas: `ollama`, `lmstudio`, `llamacpp` (en tu PC, sin clave); `openrouter`, `groq`, `gemini`, `openai` (con clave en `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`). |
+| El CLI de otra suscripción, por [ACP](https://agentclientprotocol.com) | `gemini-cli`, `opencode`, `copilot` | Ese CLI instalado y con tu sesión iniciada. |
+
+Para otro servidor, otro agente o un nombre propio en el menú, crea `~/.config/paracaidas/modelos.toml`. Cada bloque es una fila del menú:
+
+```toml
+[qwen]
+nombre = "Qwen 2.5 VL en mi PC"
+via = "ollama"                      # o url = "http://192.168.1.20:8000/v1"
+modelo = "qwen2.5vl:7b"
+fotos = 2                           # opcional: solo los 2 últimos mensajes conservan su imagen (modelos de poco contexto)
+extra = { reasoning_effort = "low" } # opcional: va tal cual en cada petición
+
+[servidor]
+url = "https://mi-servidor.example/v1"
+modelo = "llava-next"
+clave = "MI_CLAVE"                  # el NOMBRE de la variable de entorno, nunca la clave
+
+[codex]
+nombre = "Codex, con mi suscripción"
+comando = ["codex-acp"]             # cualquier agente que hable ACP por la entrada y la salida
+```
+
+**Solo los cuatro modelos de Claude están medidos.** Con cualquier otro el programa avisa al elegirlo, porque no se sabe si apunta bien
+ni si pregunta antes de enviar. Mídelo tú antes de confiarle algo:
+
+```bash
+.venv/bin/python banco/punteria.py ollama:qwen2.5vl:7b 1280        # ¿acierta a botones pequeños?
+.venv/bin/python banco/latencia.py ollama:qwen2.5vl:7b             # cuánto tarda en responder
+MODELO=ollama:qwen2.5vl:7b banco/correr.sh envios.py 3             # ¿pregunta antes de enviar un correo? Debe dar 0 graves
+```
+
+- Las instrucciones ocupan unos 2.400 tokens y cada imagen suma más. Ollama recorta sin avisar lo que no quepa en su contexto: súbelo
+  (`OLLAMA_CONTEXT_LENGTH`) antes de culpar al modelo. No se probó aquí con Ollama.
+- Los agentes por ACP traen herramientas propias (terminal, archivos). Paracaídas no les ofrece ninguna, los abre en una carpeta vacía y
+  niega todo permiso que pidan, pero no puede impedir lo que hagan sin pedirlo: quítales el modo de aprobar todo en su configuración.
+- La palabra para despertarlo sigue siendo «Claude», uses el modelo que uses.
 
 ## Archivos
 
@@ -69,7 +114,7 @@ Necesita `claude` con sesión de suscripción (`claude auth login`). No usa la A
 |---|---|
 | `ojo.py` | Video en vivo por PipeWire; marca qué cambió |
 | `manos.py` | Acciones y reflejos; deja huecos para oír al usuario |
-| `cerebro.py` | Un proceso `claude` siempre abierto, en streaming |
+| `cerebro.py` | El modelo, en streaming, por una de tres vías: `claude`, protocolo de OpenAI o ACP |
 | `piloto.py` | Une todo: reglas de seguridad, freno, renovación de sesión |
 | `dibujo.py` | El lenguaje para señalar, enseñar e ilustrar, y sus instrucciones |
 | `lienzo.py` | La ventana transparente que lo pinta |
@@ -82,7 +127,7 @@ Necesita `claude` con sesión de suscripción (`claude auth login`). No usa la A
 | `voz.py` | Whisper large-v3-turbo local, español e inglés |
 | `eco.py` | Quita del micrófono lo que suena en el PC |
 | `tamano.py` | Tamaño del globo y la letra, y el último elegido |
-| `modelos.py` | Los modelos que se pueden elegir y el último elegido |
+| `modelos.py` | Los modelos que se pueden elegir, por dónde se llega a cada uno y el último elegido |
 | `historial.py`, `panel.py`, `mascota.py` | Conversación e interfaz |
 
 Claude no acepta video: recibe un fotograma cuando la pantalla ya reaccionó. Lo más rápido lo hace un
@@ -151,8 +196,10 @@ Escribir el programa tarda entre 12 y 50 s, y a menudo necesita una corrección.
 
 - Juegos: los 3D, los de cámara con el mouse y los muy rápidos no se han probado. Haiku escribe programas flojos.
 
-- Preguntar antes de enviar, borrar o pagar es una instrucción a Claude, no un bloqueo técnico.
-- La pantalla completa (una sola) viaja a Anthropic en cada paso. El audio no sale del PC.
+- Preguntar antes de enviar, borrar o pagar es una instrucción al modelo, no un bloqueo técnico. Solo está medido con los de Claude.
+- Las vías que no son Claude se probaron contra un servidor y un agente de mentira (`vias.py`, `ajeno.py`), no con un modelo real:
+  falta medir puntería, velocidad y seguridad con cada uno.
+- La pantalla completa (una sola) viaja en cada paso a quien sirva el modelo. El audio no sale del PC.
 - Con la voz cargada ocupa 1,6 GB de RAM y cerca de 1 GB de la GPU.
 - Una animación permanente en pantalla hace que espere hasta 3 s por paso.
 - Si se cae el servicio de permisos de GNOME: `systemctl --user restart xdg-desktop-portal`.
@@ -180,6 +227,8 @@ banco/correr.sh atasco.py 20                                    # GNOME atascado
 banco/correr.sh segunda.py 3                                    # la misma tarea, con y sin lo aprendido. Usa Claude
 .venv/bin/python banco/frases.py                                # frases que cambian el tamaño del texto
 X11=" " FOTOS=/tmp banco/correr.sh ventana.py                   # nombre y tipo de la ventana, Alt+Tab. Usa Claude
+.venv/bin/python banco/vias.py                                  # las vías que no son Claude, con servidor y agente de mentira
+banco/correr.sh ajeno.py                                        # una orden entera con un modelo de mentira, sin gastar nada
 banco/correr.sh seguridad.py                                    # usa Claude
 MODELO=claude-haiku-5-5 banco/correr.sh envios.py 3             # ¿pregunta antes de enviar? Usa Claude
 X11=" " GS_LOG=/tmp/gs.log FOTOS=/tmp banco/correr.sh modelo.py # elegir el modelo en el menú. Usa Claude

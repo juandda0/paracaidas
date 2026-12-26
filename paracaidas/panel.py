@@ -23,7 +23,7 @@ except ImportError:
     from .mascota import ACENTO, AL, AN, BOTON, cuadro  # noqa: E402
 from . import tamano  # noqa: E402
 from .lienzo import Lienzo  # noqa: E402
-from .modelos import NOMBRES  # noqa: E402
+from . import modelos  # noqa: E402
 from .piloto import POR_VOZ  # noqa: E402
 
 PIEL, TINTA, CLARO = ACENTO, "#18181b", "#f2f2f4"
@@ -598,8 +598,8 @@ class Panel(QWidget):
             a.setChecked(self.usa_espera())
         if self.al_modelo:
             actual = self.usa_modelo()
-            s = m.addMenu(f"Modelo: {NOMBRES.get(actual, actual)}")
-            for i, nombre in NOMBRES.items():
+            s = m.addMenu(f"Modelo: {modelos.nombre(actual)}")
+            for i, nombre in modelos.menu(actual).items():
                 a = s.addAction(nombre, lambda i=i: self._elegir_modelo(i))
                 a.setCheckable(True)
                 a.setChecked(i == actual)
@@ -618,9 +618,9 @@ class Panel(QWidget):
 
     def _elegir_modelo(self, i):
         if i != self.usa_modelo():
-            self.al_modelo(i)
-            if not self._caja:  # no taparle una pregunta pendiente
-                self._decir(f"Desde la próxima orden uso {NOMBRES[i]}.", 4)
+            aviso = self.al_modelo(i)
+            if aviso and not self._caja:  # no taparle una pregunta pendiente
+                self._decir(aviso, 4 if modelos.probado(i) else 9)
 
     def _enter(self):
         if t := self.entrada.text().strip():

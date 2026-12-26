@@ -1,6 +1,7 @@
 # Paracaídas
 
-Skydive de ChatGPT, pero para Linux y con la suscripción de Claude. Lee `README.md` antes de tocar código.
+Skydive de ChatGPT, pero para Linux y con el modelo que cada quien tenga: Claude por suscripción, modelos abiertos u otras
+suscripciones (desde 2026-12-26). Lee `README.md` antes de tocar código.
 
 ## Reglas
 - **Nunca probar en el escritorio del usuario.** Todo corre con `banco/correr.sh`, en un GNOME aislado. El 2026-12-15
@@ -10,10 +11,21 @@ Skydive de ChatGPT, pero para Linux y con la suscripción de Claude. Lee `README
 - Todo cambio en `escritorio.py` o `manos.py` exige `estres.py`, `muerte.py` y `freno.py` en verde: 0 avisos de GNOME.
 - El freno se mide con 30 repeticiones o más: con 6 pasaron por buenos fallos de 1 en 6. Al comparar con la inactividad de
   GNOME, contar desde que se pregunta, no desde que responde: tarda hasta 23 ms.
-- Solo el CLI oficial `claude` con la sesión del usuario. No leer credenciales ni usar la API.
-- Modelo nuevo en `modelos.py` o cambio en `SISTEMA`: correr `envios.py 3` con cada modelo, 0 graves. El 2026-12-15 Haiku y
+- Claude: solo el CLI oficial `claude` con la sesión del usuario, nunca la API de Anthropic. No leer credenciales de nadie: de una
+  clave solo se guarda el nombre de su variable de entorno.
+- Modelo nuevo en `modelos.NOMBRES` o cambio en `SISTEMA`: correr `envios.py 3` con cada modelo, 0 graves. El 2026-12-15 Haiku y
   Sonnet enviaban sin preguntar 3 y 4 de cada 10 veces: leían «envíalo» como permiso.
+- `NOMBRES` es la lista de los medidos. Todo lo demás (puertas, agentes, `modelos.toml`) se avisa como sin medir (`SIN_PROBAR`): no
+  quitar ese aviso ni meter un modelo en `NOMBRES` sin medirlo.
 - Enviar mensajes: borrador y `ask` siempre. No quitar las reglas de seguridad de `SISTEMA`.
+
+## Vías al modelo (`cerebro.py`, `modelos.py`)
+- Tres clases con el mismo contrato: `turno()` que va soltando texto y termina en `fin`, `interrumpir()`, `cerrar()`. `Cerebro(...)` elige.
+- Los agentes por ACP son agentes de código con terminal y archivos: no anunciarles ninguna capacidad y negar todo permiso que pidan.
+  ACP no tiene dónde poner las instrucciones del sistema: van delante de la primera orden.
+- Protocolo de OpenAI: el servidor no guarda nada, la conversación va entera en cada turno. Para cortar al frenar hay que hacer
+  `shutdown` del socket; cerrar la respuesta desde otro hilo no desbloquea la lectura.
+- Cambio ahí: `vias.py` y `ajeno.py` en verde, y `modelo.py` para la vía de Claude. Ninguna vía ajena se ha probado con un modelo real.
 
 ## Eco: transcribir solo la voz del usuario
 - Dos `pw-record` (micrófono y monitor de la salida) con el mismo `node.group`. Sin eso se desfasan de a 5 ms y el filtro no sirve.
@@ -73,6 +85,8 @@ Mientras trabaja, los clics la atraviesan y el historial se oculta. El video ign
 - Nada personal en el código ni en los commits (correo `noreply` de GitHub).
 
 ## Pendiente
+- Probar las vías ajenas con modelos reales (2026-12-26: en el equipo no había Ollama ni otro CLI): `punteria.py`, `latencia.py` y
+  `envios.py 3` con cada uno. Puede hacer falta decirles el tamaño de la imagen o adaptar las coordenadas.
 - Freno con un movimiento de 0,16 s: 228 de 230 (2026-12-16). Con `CONFIRMA` en 0,02 fue 100 de 100, pero confundía teclas propias
   registradas 28 y 35 ms tarde. El «2 de 155 al pasar de dibujar a jugar» era probablemente eso mismo; no se repitió (0 de 135).
 - `segunda.py` se midió solo con Opus y en Ajustes. Falta ver en uso real si una ruta aprendida estorba.
